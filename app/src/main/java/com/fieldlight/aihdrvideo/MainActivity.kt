@@ -17,7 +17,9 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.camera.camera2.interop.Camera2Interop
 import androidx.camera.camera2.interop.Camera2CameraInfo
 import androidx.camera.camera2.interop.ExperimentalCamera2Interop
+import androidx.camera.core.CameraEffect
 import androidx.camera.core.CameraSelector
+import androidx.camera.core.UseCaseGroup
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.Preview
 import androidx.camera.lifecycle.ProcessCameraProvider
@@ -31,6 +33,9 @@ import androidx.camera.video.VideoCapture
 import androidx.camera.video.VideoRecordEvent
 import androidx.camera.view.PreviewView
 import androidx.camera.core.Camera
+import androidx.camera.media3.effect.Media3Effect
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.effect.SingleColorLut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -70,6 +75,7 @@ import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicReference
 
+@OptIn(ExperimentalCamera2Interop::class, UnstableApi::class)
 class MainActivity : ComponentActivity() {
     private var videoCapture: VideoCapture<Recorder>? = null
     private var activeRecording: Recording? = null
@@ -78,6 +84,8 @@ class MainActivity : ComponentActivity() {
     private var previewView: PreviewView? = null
     private var previewUseCase: Preview? = null
     private var exposureAnalysis: ImageAnalysis? = null
+    private var media3Effect: Media3Effect? = null
+    private var toneCurveLut: SingleColorLut? = null
     private val exposureControllerRef = AtomicReference<ExposureStabilityController?>(null)
 
     private var recordingState by mutableStateOf(false)
@@ -128,7 +136,13 @@ class MainActivity : ComponentActivity() {
         if (missing.isEmpty()) startCamera() else permissionLauncher.launch(missing.toTypedArray())
     }
 
-    @OptIn(ExperimentalCamera2Interop::class)
+    private fun releaseVideoEffect() {
+        try { media3Effect?.close() } catch (_: Exception) {}
+        media3Effect = null
+        try { toneCurveLut?.release() } catch (_: Exception) {}
+        toneCurveLut = null
+    }
+
     private fun startCamera() {
         val future = ProcessCameraProvider.getInstance(this)
         future.addListener({
@@ -175,19 +189,54 @@ class MainActivity : ComponentActivity() {
                     .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
                     .build()
                 provider.unbindAll()
-                val boundCamera = provider.bindToLifecycle(
-                    this,
-                    CameraSelector.DEFAULT_BACK_CAMERA,
-                    preview,
-                    capture,
-                    analysis
-                )
+                releaseVideoEffect()
+                var candidateLut: SingleColorLut? = null
+                var candidateEffect: Media3Effect? = null
+                var enhancementEnabled = false
+                val boundCamera = try {
+                    candidateLut = BalancedToneCurve.create()
+                    candidateEffect = Media3Effect(
+                        this,
+                        CameraEffect.PREVIEW or CameraEffect.VIDEO_CAPTURE,
+                        ContextCompat.getMainExecutor(this)
+                    ) { error ->
+                        runOnUiThread {
+                            statusText = "Video enhancement unavailable · ${error.localizedMessage ?: "camera fallback"}"
+                        }
+                    }
+                    candidateEffect.setEffects(listOf(candidateLut))
+                    val group = UseCaseGroup.Builder()
+                        .addUseCase(preview)
+                        .addUseCase(capture)
+                        .addUseCase(analysis)
+                        .addEffect(candidateEffect)
+                        .build()
+                    val result = provider.bindToLifecycle(this, CameraSelector.DEFAULT_BACK_CAMERA, group)
+                    toneCurveLut = candidateLut
+                    media3Effect = candidateEffect
+                    enhancementEnabled = true
+                    result
+                } catch (_: Exception) {
+                    try { candidateEffect?.close() } catch (_: Exception) {}
+                    try { candidateLut?.release() } catch (_: Exception) {}
+                    media3Effect = null
+                    toneCurveLut = null
+                    provider.unbindAll()
+                    provider.bindToLifecycle(
+                        this,
+                        CameraSelector.DEFAULT_BACK_CAMERA,
+                        preview,
+                        capture,
+                        analysis
+                    )
+                }
                 camera = boundCamera
                 videoCapture = capture
                 exposureAnalysis = analysis
 
                 val aeLockAvailable = Camera2CameraInfo.from(boundCamera.cameraInfo)
                     .getCameraCharacteristic(CameraCharacteristics.CONTROL_AE_LOCK_AVAILABLE) == true
+                val enhancementLabel = if (enhancementEnabled) "Balanced SDR tone" else "Standard SDR"
                 if (aeLockAvailable) {
                     val controller = ExposureStabilityController(
                         boundCamera,
@@ -195,11 +244,11 @@ class MainActivity : ComponentActivity() {
                     )
                     exposureControllerRef.set(controller)
                     analysis.setAnalyzer(cameraExecutor, controller)
-                    statusText = "Ready · Exposure-aware stability · 50 Hz"
+                    statusText = "Ready · ${enhancementLabel} · Exposure stability · 50 Hz"
                 } else {
                     exposureControllerRef.set(null)
                     analysis.setAnalyzer(cameraExecutor) { image -> image.close() }
-                    statusText = "Ready · Auto exposure · 50 Hz"
+                    statusText = "Ready · ${enhancementLabel} · Auto exposure · 50 Hz"
                 }
             } catch (e: Exception) {
                 statusText = "Camera unavailable: ${e.localizedMessage ?: "unknown error"}"
@@ -238,7 +287,7 @@ class MainActivity : ComponentActivity() {
                 when (event) {
                     is VideoRecordEvent.Start -> {
                         recordingState = true
-                        statusText = "Recording · Full HD target · 50 Hz setting"
+                        statusText = "Recording · Full HD target · Balanced SDR tone"
                     }
                     is VideoRecordEvent.Finalize -> {
                         recordingState = false
@@ -247,7 +296,7 @@ class MainActivity : ComponentActivity() {
                             statusText = "Recording failed: ${event.error}"
                             lastSavedText = "The video may not have been saved."
                         } else {
-                            statusText = "Ready · Full HD target · 50 Hz setting"
+                            statusText = "Ready · Balanced SDR tone · Exposure stability · 50 Hz"
                             lastSavedText = "Last video saved to Movies / AIHDRVideo"
                         }
                     }
@@ -269,6 +318,7 @@ class MainActivity : ComponentActivity() {
         activeRecording?.stop()
         exposureAnalysis?.clearAnalyzer()
         exposureControllerRef.set(null)
+        releaseVideoEffect()
         cameraExecutor.shutdown()
         super.onDestroy()
     }
@@ -312,7 +362,7 @@ private fun VideoCameraScreen(
                 verticalArrangement = Arrangement.spacedBy(5.dp)
             ) {
                 Text("AIHDR VIDEO", color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.Bold, letterSpacing = 2.sp)
-                Text("1080p  ·  30 FPS TARGET  ·  50 HZ FLICKER CONTROL", color = Color(0xFFE6E6E6), fontSize = 10.sp, letterSpacing = 1.1.sp)
+                Text("1080p  ·  30 FPS TARGET  ·  BALANCED SDR", color = Color(0xFFE6E6E6), fontSize = 10.sp, letterSpacing = 1.1.sp)
             }
             Column(
                 Modifier.align(Alignment.BottomCenter).fillMaxWidth()
