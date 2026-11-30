@@ -4,6 +4,8 @@ import android.Manifest
 import android.content.ContentValues
 import android.content.pm.PackageManager
 import android.hardware.camera2.CaptureRequest
+import android.hardware.camera2.CameraCharacteristics
+import android.util.Size
 import android.net.Uri
 import android.os.Bundle
 import android.provider.MediaStore
@@ -11,7 +13,10 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.camera.camera2.interop.Camera2Interop
+import androidx.camera.camera2.interop.Camera2CameraInfo
+import androidx.camera.camera2.interop.ExperimentalCamera2Interop
 import androidx.camera.core.CameraSelector
+import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.Preview
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.video.FallbackStrategy
@@ -69,6 +74,7 @@ class MainActivity : ComponentActivity() {
     private lateinit var cameraExecutor: ExecutorService
     private var previewView: PreviewView? = null
     private var previewUseCase: Preview? = null
+    private var exposureAnalysis: ImageAnalysis? = null
 
     private var recordingState by mutableStateOf(false)
     private var statusText by mutableStateOf("Starting camera…")
@@ -118,6 +124,7 @@ class MainActivity : ComponentActivity() {
         if (missing.isEmpty()) startCamera() else permissionLauncher.launch(missing.toTypedArray())
     }
 
+    @OptIn(ExperimentalCamera2Interop::class)
     private fun startCamera() {
         val future = ProcessCameraProvider.getInstance(this)
         future.addListener({
@@ -149,15 +156,35 @@ class MainActivity : ComponentActivity() {
                     CaptureRequest.CONTROL_AE_ANTIBANDING_MODE_50HZ
                 )
                 val capture = videoBuilder.build()
+                val analysis = ImageAnalysis.Builder()
+                    .setTargetResolution(Size(320, 240))
+                    .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
+                    .build()
                 provider.unbindAll()
-                camera = provider.bindToLifecycle(
+                val boundCamera = provider.bindToLifecycle(
                     this,
                     CameraSelector.DEFAULT_BACK_CAMERA,
                     preview,
-                    capture
+                    capture,
+                    analysis
                 )
+                camera = boundCamera
                 videoCapture = capture
-                statusText = "Ready · Full HD target · 50 Hz setting"
+                exposureAnalysis = analysis
+
+                val aeLockAvailable = Camera2CameraInfo.from(boundCamera.cameraInfo)
+                    .getCameraCharacteristic(CameraCharacteristics.CONTROL_AE_LOCK_AVAILABLE) == true
+                if (aeLockAvailable) {
+                    val controller = ExposureStabilityController(
+                        boundCamera,
+                        ContextCompat.getMainExecutor(this)
+                    )
+                    analysis.setAnalyzer(cameraExecutor, controller)
+                    statusText = "Ready · Exposure stability assist · 50 Hz"
+                } else {
+                    analysis.setAnalyzer(cameraExecutor) { image -> image.close() }
+                    statusText = "Ready · Auto exposure · 50 Hz"
+                }
             } catch (e: Exception) {
                 statusText = "Camera unavailable: ${e.localizedMessage ?: "unknown error"}"
             }
@@ -224,6 +251,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onDestroy() {
         activeRecording?.stop()
+        exposureAnalysis?.clearAnalyzer()
         cameraExecutor.shutdown()
         super.onDestroy()
     }
