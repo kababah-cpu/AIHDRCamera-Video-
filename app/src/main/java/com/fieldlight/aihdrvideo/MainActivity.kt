@@ -142,7 +142,7 @@ class MainActivity : ComponentActivity() {
                     CaptureRequest.CONTROL_AE_ANTIBANDING_MODE,
                     CaptureRequest.CONTROL_AE_ANTIBANDING_MODE_50HZ
                 )
-                previewExtender.setSessionCaptureCallback(cameraExecutor, object : CameraCaptureSession.CaptureCallback() {
+                previewExtender.setSessionCaptureCallback(object : CameraCaptureSession.CaptureCallback() {
                     override fun onCaptureCompleted(
                         session: CameraCaptureSession,
                         request: CaptureRequest,
