@@ -4,6 +4,8 @@ import android.Manifest
 import android.content.ContentValues
 import android.content.pm.PackageManager
 import android.hardware.camera2.CaptureRequest
+import android.hardware.camera2.CameraCaptureSession
+import android.hardware.camera2.TotalCaptureResult
 import android.hardware.camera2.CameraCharacteristics
 import android.util.Size
 import android.net.Uri
@@ -66,6 +68,7 @@ import java.util.Date
 import java.util.Locale
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicReference
 
 class MainActivity : ComponentActivity() {
     private var videoCapture: VideoCapture<Recorder>? = null
@@ -75,6 +78,7 @@ class MainActivity : ComponentActivity() {
     private var previewView: PreviewView? = null
     private var previewUseCase: Preview? = null
     private var exposureAnalysis: ImageAnalysis? = null
+    private val exposureControllerRef = AtomicReference<ExposureStabilityController?>(null)
 
     private var recordingState by mutableStateOf(false)
     private var statusText by mutableStateOf("Starting camera…")
@@ -133,10 +137,20 @@ class MainActivity : ComponentActivity() {
                 // Kenya uses 50 Hz mains lighting. Request 50 Hz AE anti-banding
                 // on both preview and encoded video use cases to reduce light flicker.
                 val previewBuilder = Preview.Builder()
-                Camera2Interop.Extender(previewBuilder).setCaptureRequestOption(
+                val previewExtender = Camera2Interop.Extender(previewBuilder)
+                previewExtender.setCaptureRequestOption(
                     CaptureRequest.CONTROL_AE_ANTIBANDING_MODE,
                     CaptureRequest.CONTROL_AE_ANTIBANDING_MODE_50HZ
                 )
+                previewExtender.setSessionCaptureCallback(cameraExecutor, object : CameraCaptureSession.CaptureCallback() {
+                    override fun onCaptureCompleted(
+                        session: CameraCaptureSession,
+                        request: CaptureRequest,
+                        result: TotalCaptureResult
+                    ) {
+                        exposureControllerRef.get()?.onCaptureResult(result)
+                    }
+                })
                 val preview = previewBuilder.build()
                 previewUseCase = preview
                 val view = previewView
@@ -179,9 +193,11 @@ class MainActivity : ComponentActivity() {
                         boundCamera,
                         ContextCompat.getMainExecutor(this)
                     )
+                    exposureControllerRef.set(controller)
                     analysis.setAnalyzer(cameraExecutor, controller)
-                    statusText = "Ready · Exposure stability assist · 50 Hz"
+                    statusText = "Ready · Exposure-aware stability · 50 Hz"
                 } else {
+                    exposureControllerRef.set(null)
                     analysis.setAnalyzer(cameraExecutor) { image -> image.close() }
                     statusText = "Ready · Auto exposure · 50 Hz"
                 }
@@ -252,6 +268,7 @@ class MainActivity : ComponentActivity() {
     override fun onDestroy() {
         activeRecording?.stop()
         exposureAnalysis?.clearAnalyzer()
+        exposureControllerRef.set(null)
         cameraExecutor.shutdown()
         super.onDestroy()
     }
