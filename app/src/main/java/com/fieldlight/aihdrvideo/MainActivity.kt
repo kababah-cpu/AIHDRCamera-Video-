@@ -61,7 +61,7 @@ class MainActivity : ComponentActivity() {
                 val hdr = if (Build.VERSION.SDK_INT >= 33) {
                     runCatching {
                         val profiles = c.get(CameraCharacteristics.REQUEST_AVAILABLE_DYNAMIC_RANGE_PROFILES)!!
-                        profiles.profiles.map { profileName(it) }
+                        profiles.supportedProfiles.map { profileName(it) }
                     }.getOrDefault(listOf("Not reported"))
                 } else listOf("API 33+ required to query dynamic-range profiles")
                 CameraReport(id, facing, sizes.map { "${it.width} × ${it.height}" }, fps, videoStab.distinct(), opticalStab.distinct(), hdr)
