@@ -5,7 +5,7 @@ import android.content.ContentValues
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Bundle
-import.provider.MediaStore
+import android.provider.MediaStore
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
@@ -66,6 +66,7 @@ class MainActivity : ComponentActivity() {
     private var camera: Camera? = null
     private lateinit var cameraExecutor: ExecutorService
     private var previewView: PreviewView? = null
+    private var previewUseCase: Preview? = null
 
     private var recordingState by mutableStateOf(false)
     private var statusText by mutableStateOf("Starting camera…")
@@ -121,6 +122,7 @@ class MainActivity : ComponentActivity() {
             try {
                 val provider = future.get()
                 val preview = Preview.Builder().build()
+                previewUseCase = preview
                 val view = previewView
                 if (view != null) preview.setSurfaceProvider(view.surfaceProvider)
 
@@ -188,8 +190,8 @@ class MainActivity : ComponentActivity() {
                             statusText = "Recording failed: ${event.error}"
                             lastSavedText = "The video may not have been saved."
                         } else {
-                            statusText = "Video saved"
-                            lastSavedText = "Saved to Movies / AIHDRVideo"
+                            statusText = "Ready · Full HD target"
+                            lastSavedText = "Last video saved to Movies / AIHDRVideo"
                         }
                     }
                     else -> Unit
@@ -199,6 +201,11 @@ class MainActivity : ComponentActivity() {
             recordingState = false
             statusText = "Could not start recording: ${e.localizedMessage ?: "unknown error"}"
         }
+    }
+
+    fun setPreviewView(view: PreviewView) {
+        previewView = view
+        previewUseCase?.setSurfaceProvider(view.surfaceProvider)
     }
 
     override fun onDestroy() {
