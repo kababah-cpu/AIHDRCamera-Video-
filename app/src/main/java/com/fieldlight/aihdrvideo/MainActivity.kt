@@ -3,12 +3,14 @@ package com.fieldlight.aihdrvideo
 import android.Manifest
 import android.content.ContentValues
 import android.content.pm.PackageManager
+import android.hardware.camera2.CaptureRequest
 import android.net.Uri
 import android.os.Bundle
 import android.provider.MediaStore
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.camera.camera2.interop.Camera2Interop
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.Preview
 import androidx.camera.lifecycle.ProcessCameraProvider
@@ -121,7 +123,14 @@ class MainActivity : ComponentActivity() {
         future.addListener({
             try {
                 val provider = future.get()
-                val preview = Preview.Builder().build()
+                // Kenya uses 50 Hz mains lighting. Request 50 Hz AE anti-banding
+                // on both preview and encoded video use cases to reduce light flicker.
+                val previewBuilder = Preview.Builder()
+                Camera2Interop.Extender(previewBuilder).setCaptureRequestOption(
+                    CaptureRequest.CONTROL_AE_ANTIBANDING_MODE,
+                    CaptureRequest.CONTROL_AE_ANTIBANDING_MODE_50HZ
+                )
+                val preview = previewBuilder.build()
                 previewUseCase = preview
                 val view = previewView
                 if (view != null) preview.setSurfaceProvider(view.surfaceProvider)
@@ -134,7 +143,12 @@ class MainActivity : ComponentActivity() {
                         )
                     )
                     .build()
-                val capture = VideoCapture.withOutput(recorder)
+                val videoBuilder = VideoCapture.Builder(recorder)
+                Camera2Interop.Extender(videoBuilder).setCaptureRequestOption(
+                    CaptureRequest.CONTROL_AE_ANTIBANDING_MODE,
+                    CaptureRequest.CONTROL_AE_ANTIBANDING_MODE_50HZ
+                )
+                val capture = videoBuilder.build()
                 provider.unbindAll()
                 camera = provider.bindToLifecycle(
                     this,
@@ -143,7 +157,7 @@ class MainActivity : ComponentActivity() {
                     capture
                 )
                 videoCapture = capture
-                statusText = "Ready · Full HD target"
+                statusText = "Ready · Full HD target · 50 Hz setting"
             } catch (e: Exception) {
                 statusText = "Camera unavailable: ${e.localizedMessage ?: "unknown error"}"
             }
@@ -181,7 +195,7 @@ class MainActivity : ComponentActivity() {
                 when (event) {
                     is VideoRecordEvent.Start -> {
                         recordingState = true
-                        statusText = "Recording · Full HD target"
+                        statusText = "Recording · Full HD target · 50 Hz setting"
                     }
                     is VideoRecordEvent.Finalize -> {
                         recordingState = false
@@ -190,7 +204,7 @@ class MainActivity : ComponentActivity() {
                             statusText = "Recording failed: ${event.error}"
                             lastSavedText = "The video may not have been saved."
                         } else {
-                            statusText = "Ready · Full HD target"
+                            statusText = "Ready · Full HD target · 50 Hz setting"
                             lastSavedText = "Last video saved to Movies / AIHDRVideo"
                         }
                     }
@@ -253,7 +267,7 @@ private fun VideoCameraScreen(
                 verticalArrangement = Arrangement.spacedBy(5.dp)
             ) {
                 Text("AIHDR VIDEO", color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.Bold, letterSpacing = 2.sp)
-                Text("1080p  ·  30 FPS TARGET", color = Color(0xFFE6E6E6), fontSize = 11.sp, letterSpacing = 1.5.sp)
+                Text("1080p  ·  30 FPS TARGET  ·  50 HZ FLICKER CONTROL", color = Color(0xFFE6E6E6), fontSize = 10.sp, letterSpacing = 1.1.sp)
             }
             Column(
                 Modifier.align(Alignment.BottomCenter).fillMaxWidth()
