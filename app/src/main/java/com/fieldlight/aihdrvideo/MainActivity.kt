@@ -194,8 +194,9 @@ class MainActivity : ComponentActivity() {
                 var candidateEffect: Media3Effect? = null
                 var enhancementEnabled = false
                 val boundCamera = try {
-                    candidateLut = BalancedToneCurve.create()
-                    candidateEffect = Media3Effect(
+                    val lut = BalancedToneCurve.create()
+                    candidateLut = lut
+                    val effect = Media3Effect(
                         this,
                         CameraEffect.PREVIEW or CameraEffect.VIDEO_CAPTURE,
                         ContextCompat.getMainExecutor(this)
@@ -204,7 +205,8 @@ class MainActivity : ComponentActivity() {
                             statusText = "Video enhancement unavailable · ${error.localizedMessage ?: "camera fallback"}"
                         }
                     }
-                    candidateEffect.setEffects(listOf(candidateLut))
+                    candidateEffect = effect
+                    effect.setEffects(listOf(lut))
                     val group = UseCaseGroup.Builder()
                         .addUseCase(preview)
                         .addUseCase(capture)
@@ -212,8 +214,8 @@ class MainActivity : ComponentActivity() {
                         .addEffect(candidateEffect)
                         .build()
                     val result = provider.bindToLifecycle(this, CameraSelector.DEFAULT_BACK_CAMERA, group)
-                    toneCurveLut = candidateLut
-                    media3Effect = candidateEffect
+                    toneCurveLut = lut
+                    media3Effect = effect
                     enhancementEnabled = true
                     result
                 } catch (_: Exception) {
