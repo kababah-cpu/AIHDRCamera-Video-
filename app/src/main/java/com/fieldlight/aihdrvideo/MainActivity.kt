@@ -230,7 +230,7 @@ private fun VideoCameraScreen(
             AndroidView(
                 factory = { ctx ->
                     PreviewView(ctx).also {
-                        it.scaleType = PreviewView.ScaleType.FILL_CENTER
+                        it.scaleType = PreviewView.ScaleType.FIT_CENTER
                         it.implementationMode = PreviewView.ImplementationMode.COMPATIBLE
                         (context as? MainActivity)?.let { activity ->
                             // The activity connects the CameraX surface provider after the view is created.
