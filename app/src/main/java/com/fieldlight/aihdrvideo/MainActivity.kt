@@ -238,7 +238,7 @@ class MainActivity : ComponentActivity() {
 
                 val aeLockAvailable = Camera2CameraInfo.from(boundCamera.cameraInfo)
                     .getCameraCharacteristic(CameraCharacteristics.CONTROL_AE_LOCK_AVAILABLE) == true
-                val enhancementLabel = if (enhancementEnabled) "Balanced SDR tone" else "Standard SDR"
+                val enhancementLabel = if (enhancementEnabled) "Enhanced SDR" else "Standard SDR"
                 if (aeLockAvailable) {
                     val controller = ExposureStabilityController(
                         boundCamera,
@@ -289,7 +289,7 @@ class MainActivity : ComponentActivity() {
                 when (event) {
                     is VideoRecordEvent.Start -> {
                         recordingState = true
-                        statusText = "Recording · Full HD target · Balanced SDR tone"
+                        statusText = "Recording · Full HD target · Enhanced SDR"
                     }
                     is VideoRecordEvent.Finalize -> {
                         recordingState = false
@@ -298,7 +298,7 @@ class MainActivity : ComponentActivity() {
                             statusText = "Recording failed: ${event.error}"
                             lastSavedText = "The video may not have been saved."
                         } else {
-                            statusText = "Ready · Balanced SDR tone · Exposure stability · 50 Hz"
+                            statusText = "Ready · Enhanced SDR · Exposure stability · 50 Hz"
                             lastSavedText = "Last video saved to Movies / AIHDRVideo"
                         }
                     }
@@ -364,7 +364,7 @@ private fun VideoCameraScreen(
                 verticalArrangement = Arrangement.spacedBy(5.dp)
             ) {
                 Text("AIHDR VIDEO", color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.Bold, letterSpacing = 2.sp)
-                Text("1080p  ·  30 FPS TARGET  ·  BALANCED SDR", color = Color(0xFFE6E6E6), fontSize = 10.sp, letterSpacing = 1.1.sp)
+                Text("1080p  ·  30 FPS TARGET  ·  ENHANCED SDR", color = Color(0xFFE6E6E6), fontSize = 10.sp, letterSpacing = 1.1.sp)
             }
             Column(
                 Modifier.align(Alignment.BottomCenter).fillMaxWidth()
