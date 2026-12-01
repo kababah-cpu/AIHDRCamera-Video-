@@ -7,19 +7,26 @@ import androidx.media3.effect.SingleColorLut
 import kotlin.math.max
 
 /**
- * A restrained SDR tone curve: gentle shadow lift and highlight roll-off.
- * This is not native HDR and cannot recover sensor-clipped detail.
+ * Visible SDR luminance remapping: lifts dark regions and compresses the
+ * upper range while scaling RGB together to preserve hue and saturation.
+ * It cannot restore detail already clipped by the sensor.
  */
 object BalancedToneCurve {
     fun create(): SingleColorLut {
-        val size = 17
+        val size = 33
         val cube = Array(size) { redIndex ->
             Array(size) { greenIndex ->
                 IntArray(size) { blueIndex ->
+                    val red = redIndex / (size - 1f)
+                    val green = greenIndex / (size - 1f)
+                    val blue = blueIndex / (size - 1f)
+                    val luminance = 0.2126f * red + 0.7152f * green + 0.0722f * blue
+                    val mapped = mapLuminance(luminance)
+                    val scale = if (luminance > 0.0001f) mapped / luminance else 0f
                     Color.rgb(
-                        toByte(map(redIndex / (size - 1f))),
-                        toByte(map(greenIndex / (size - 1f))),
-                        toByte(map(blueIndex / (size - 1f)))
+                        toByte((red * scale).coerceIn(0f, 1f)),
+                        toByte((green * scale).coerceIn(0f, 1f)),
+                        toByte((blue * scale).coerceIn(0f, 1f))
                     )
                 }
             }
@@ -27,11 +34,11 @@ object BalancedToneCurve {
         return SingleColorLut.createFromCube(cube)
     }
 
-    private fun map(value: Float): Float {
-        val shadowLift = 0.025f * (1f - value) * (1f - value)
-        val highlightPosition = max(0f, (value - 0.72f) / 0.28f)
-        val highlightRollOff = 0.035f * highlightPosition * highlightPosition
-        return (value + shadowLift - highlightRollOff).coerceIn(0f, 1f)
+    private fun mapLuminance(value: Float): Float {
+        val shadowLift = 0.16f * (1f - value) * (1f - value)
+        val highlightPosition = max(0f, (value - 0.62f) / 0.38f)
+        val highlightCompression = 0.12f * highlightPosition * highlightPosition
+        return (value + shadowLift - highlightCompression).coerceIn(0f, 1f)
     }
 
     private fun toByte(value: Float): Int =
