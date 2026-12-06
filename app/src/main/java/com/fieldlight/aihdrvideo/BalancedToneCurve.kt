@@ -7,9 +7,9 @@ import androidx.media3.effect.SingleColorLut
 import kotlin.math.max
 
 /**
- * Visible SDR luminance remapping: lifts dark regions and compresses the
- * upper range while scaling RGB together to preserve hue and saturation.
- * It cannot restore detail already clipped by the sensor.
+ * Scene-referred-looking SDR tone mapping for the available 8-bit camera feed.
+ * Lifts lower luminance, adds a smooth highlight shoulder, and scales RGB
+ * together to limit hue shifts. Sensor-clipped detail cannot be reconstructed.
  */
 object BalancedToneCurve {
     fun create(): SingleColorLut {
@@ -35,9 +35,12 @@ object BalancedToneCurve {
     }
 
     private fun mapLuminance(value: Float): Float {
-        val shadowLift = 0.16f * (1f - value) * (1f - value)
-        val highlightPosition = max(0f, (value - 0.62f) / 0.38f)
-        val highlightCompression = 0.12f * highlightPosition * highlightPosition
+        // Gentle toe: reveal dark foreground without flattening black levels.
+        val shadowLift = 0.19f * (1f - value) * (1f - value)
+        // Broad shoulder begins earlier to retain more gradation in bright sky,
+        // pale walls and white vehicles before the 8-bit signal reaches clipping.
+        val shoulder = max(0f, (value - 0.48f) / 0.52f)
+        val highlightCompression = 0.22f * shoulder * shoulder
         return (value + shadowLift - highlightCompression).coerceIn(0f, 1f)
     }
 
