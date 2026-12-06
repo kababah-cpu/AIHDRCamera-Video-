@@ -1,8 +1,7 @@
 package com.fieldlight.aihdrvideo
 
-import android.hardware.camera2.CameraCaptureSession
-import android.hardware.camera2.CaptureRequest
 import android.hardware.camera2.CaptureResult
+import android.hardware.camera2.CaptureRequest
 import android.hardware.camera2.TotalCaptureResult
 import androidx.camera.camera2.interop.Camera2CameraControl
 import androidx.camera.camera2.interop.CaptureRequestOptions
@@ -16,8 +15,9 @@ import kotlin.math.abs
 import kotlin.math.max
 
 /**
- * Waits for Camera2 AE convergence and stable exposure metadata before locking.
- * Preview luma is then used as a scene-change signal to release the lock.
+ * Uses preview luminance statistics to bias AE away from clipped highlights,
+ * then locks only after Camera2 metadata and scene brightness have settled.
+ * A significant lighting change releases the lock so AE can adapt again.
  */
 @OptIn(ExperimentalCamera2Interop::class)
 internal class ExposureStabilityController(
@@ -27,6 +27,8 @@ internal class ExposureStabilityController(
 
     private val control = Camera2CameraControl.from(camera.cameraControl)
     private val requestInFlight = AtomicBoolean(false)
+    private val compensationInFlight = AtomicBoolean(false)
+    private val compensationRange = camera.cameraInfo.exposureState.exposureCompensationRange
 
     @Volatile private var aeLocked = false
     @Volatile private var metadataSettled = false
@@ -38,8 +40,10 @@ internal class ExposureStabilityController(
     private var baselineLuma = -1.0
     private var stableLumaFrames = 0
     private var changedLumaFrames = 0
+    private var candidateCompensation = 0
+    private var candidateFrames = 0
+    @Volatile private var currentCompensation = 0
 
-    /** Called for each Camera2 preview capture result on the camera executor. */
     fun onCaptureResult(result: TotalCaptureResult) {
         val aeState = result.get(CaptureResult.CONTROL_AE_STATE)
         val exposureNs = result.get(CaptureResult.SENSOR_EXPOSURE_TIME)
@@ -65,11 +69,7 @@ internal class ExposureStabilityController(
             abs(iso.toDouble() - oldIso.toDouble()) /
                 max(iso.toDouble(), oldIso.toDouble()) < 0.04
 
-        if (exposureStable && isoStable) {
-            stableMetadataFrames++
-        } else {
-            stableMetadataFrames = 0
-        }
+        if (exposureStable && isoStable) stableMetadataFrames++ else stableMetadataFrames = 0
         previousExposureNs = exposureNs
         previousIso = iso
         metadataSettled = stableMetadataFrames >= 12
@@ -90,32 +90,63 @@ internal class ExposureStabilityController(
             val base = bytes.position()
             val rowStride = plane.rowStride
             val pixelStride = plane.pixelStride
-            val left = image.width / 4
-            val right = image.width * 3 / 4
-            val top = image.height / 4
-            val bottom = image.height * 3 / 4
+
+            // Sample most of the frame, not just its centre: bright sky/windows
+            // must influence exposure even when the foreground occupies centre.
+            val left = image.width / 20
+            val right = image.width * 19 / 20
+            val top = image.height / 20
+            val bottom = image.height * 19 / 20
             var sum = 0L
             var count = 0
+            var clipped = 0
             var y = top
             while (y < bottom) {
                 var x = left
                 while (x < right) {
                     val index = base + y * rowStride + x * pixelStride
                     if (index >= base && index < bytes.limit()) {
-                        sum += (bytes.get(index).toInt() and 0xFF)
+                        val value = bytes.get(index).toInt() and 0xFF
+                        sum += value
+                        if (value >= 245) clipped++
                         count++
                     }
-                    x += 8
+                    x += 12
                 }
-                y += 8
+                y += 12
             }
             if (count == 0) return
 
-            val luma = sum.toDouble() / count / 255.0
+            val mean = sum.toDouble() / count
+            val clippedFraction = clipped.toDouble() / count
+            val luma = mean / 255.0
             if (smoothedLuma < 0.0) smoothedLuma = luma
             val previous = smoothedLuma
-            smoothedLuma = previous * 0.82 + luma * 0.18
+            smoothedLuma = previous * 0.84 + luma * 0.16
             if (baselineLuma < 0.0) baselineLuma = smoothedLuma
+
+            // Bias AE down when a meaningful portion of the frame is clipping.
+            // Lift exposure only in genuinely dark scenes with almost no highlights.
+            val desiredCompensation = when {
+                clippedFraction >= 0.14 || mean >= 178.0 -> -2
+                clippedFraction >= 0.055 || mean >= 155.0 -> -1
+                mean <= 58.0 && clippedFraction < 0.01 -> 1
+                else -> 0
+            }.coerceIn(compensationRange.lower, compensationRange.upper)
+
+            if (!aeLocked && desiredCompensation != currentCompensation) {
+                if (desiredCompensation == candidateCompensation) candidateFrames++
+                else {
+                    candidateCompensation = desiredCompensation
+                    candidateFrames = 1
+                }
+                if (candidateFrames >= 10) {
+                    candidateFrames = 0
+                    applyExposureCompensation(desiredCompensation)
+                }
+            } else {
+                candidateFrames = 0
+            }
 
             if (aeLocked) {
                 val relativeChange = abs(smoothedLuma - baselineLuma) /
@@ -128,7 +159,7 @@ internal class ExposureStabilityController(
                     resetMetadataStability()
                     setAeLock(false)
                 }
-            } else if (metadataSettled) {
+            } else if (metadataSettled && desiredCompensation == currentCompensation) {
                 val frameDelta = abs(smoothedLuma - previous)
                 if (frameDelta < 0.012) stableLumaFrames++ else stableLumaFrames = 0
                 if (stableLumaFrames >= 18) {
@@ -141,6 +172,20 @@ internal class ExposureStabilityController(
             }
         } finally {
             image.close()
+        }
+    }
+
+    private fun applyExposureCompensation(index: Int) {
+        if (!compensationInFlight.compareAndSet(false, true)) return
+        try {
+            camera.cameraControl.setExposureCompensationIndex(index).addListener({
+                currentCompensation = index
+                resetMetadataStability()
+                stableLumaFrames = 0
+                compensationInFlight.set(false)
+            }, mainExecutor)
+        } catch (_: Exception) {
+            compensationInFlight.set(false)
         }
     }
 
