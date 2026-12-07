@@ -156,6 +156,12 @@ class MainActivity : ComponentActivity() {
                     CaptureRequest.CONTROL_AE_ANTIBANDING_MODE,
                     CaptureRequest.CONTROL_AE_ANTIBANDING_MODE_50HZ
                 )
+                // Avoid aggressive ISP edge enhancement that can create coloured
+                // halos along rooflines, tree branches and other high-contrast edges.
+                previewExtender.setCaptureRequestOption(
+                    CaptureRequest.EDGE_MODE,
+                    CaptureRequest.EDGE_MODE_OFF
+                )
                 previewExtender.setSessionCaptureCallback(object : CameraCaptureSession.CaptureCallback() {
                     override fun onCaptureCompleted(
                         session: CameraCaptureSession,
@@ -182,6 +188,10 @@ class MainActivity : ComponentActivity() {
                 Camera2Interop.Extender(videoBuilder).setCaptureRequestOption(
                     CaptureRequest.CONTROL_AE_ANTIBANDING_MODE,
                     CaptureRequest.CONTROL_AE_ANTIBANDING_MODE_50HZ
+                )
+                Camera2Interop.Extender(videoBuilder).setCaptureRequestOption(
+                    CaptureRequest.EDGE_MODE,
+                    CaptureRequest.EDGE_MODE_OFF
                 )
                 val capture = videoBuilder.build()
                 val analysis = ImageAnalysis.Builder()
