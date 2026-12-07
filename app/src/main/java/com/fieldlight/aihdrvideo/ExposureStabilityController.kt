@@ -15,9 +15,10 @@ import kotlin.math.abs
 import kotlin.math.max
 
 /**
- * Uses preview luminance statistics to bias AE away from clipped highlights,
- * then locks only after Camera2 metadata and scene brightness have settled.
- * A significant lighting change releases the lock so AE can adapt again.
+ * Exposure controller for 8-bit YUV preview frames. Android YUV luma is normally
+ * video-range (16..235), so highlight detection is performed in that range.
+ * Uses frame percentiles so a large bright sky/window is not hidden by dark
+ * foreground pixels in the overall average.
  */
 @OptIn(ExperimentalCamera2Interop::class)
 internal class ExposureStabilityController(
@@ -48,7 +49,6 @@ internal class ExposureStabilityController(
         val aeState = result.get(CaptureResult.CONTROL_AE_STATE)
         val exposureNs = result.get(CaptureResult.SENSOR_EXPOSURE_TIME)
         val iso = result.get(CaptureResult.SENSOR_SENSITIVITY)
-
         if (aeState != CaptureResult.CONTROL_AE_STATE_CONVERGED &&
             aeState != CaptureResult.CONTROL_AE_STATE_LOCKED
         ) {
@@ -68,7 +68,6 @@ internal class ExposureStabilityController(
         val isoStable = oldIso != null &&
             abs(iso.toDouble() - oldIso.toDouble()) /
                 max(iso.toDouble(), oldIso.toDouble()) < 0.04
-
         if (exposureStable && isoStable) stableMetadataFrames++ else stableMetadataFrames = 0
         previousExposureNs = exposureNs
         previousIso = iso
@@ -90,47 +89,49 @@ internal class ExposureStabilityController(
             val base = bytes.position()
             val rowStride = plane.rowStride
             val pixelStride = plane.pixelStride
-
-            // Sample most of the frame, not just its centre: bright sky/windows
-            // must influence exposure even when the foreground occupies centre.
-            val left = image.width / 20
-            val right = image.width * 19 / 20
-            val top = image.height / 20
-            val bottom = image.height * 19 / 20
+            val histogram = IntArray(256)
             var sum = 0L
             var count = 0
-            var clipped = 0
+
+            // Sample almost the full image, including sky and shaded foreground.
+            val left = image.width / 32
+            val right = image.width * 31 / 32
+            val top = image.height / 32
+            val bottom = image.height * 31 / 32
             var y = top
             while (y < bottom) {
                 var x = left
                 while (x < right) {
                     val index = base + y * rowStride + x * pixelStride
                     if (index >= base && index < bytes.limit()) {
-                        val value = bytes.get(index).toInt() and 0xFF
+                        val value = (bytes.get(index).toInt() and 0xFF).coerceIn(0, 255)
+                        histogram[value]++
                         sum += value
-                        if (value >= 245) clipped++
                         count++
                     }
-                    x += 12
+                    x += 8
                 }
-                y += 12
+                y += 8
             }
             if (count == 0) return
 
             val mean = sum.toDouble() / count
-            val clippedFraction = clipped.toDouble() / count
-            val luma = mean / 255.0
-            if (smoothedLuma < 0.0) smoothedLuma = luma
+            val p95 = percentile(histogram, count, 0.95)
+            val p99 = percentile(histogram, count, 0.99)
+            // Video-range YUV commonly tops out near 235, not 255.
+            val nearClipFraction = histogram.slice(230..255).sum().toDouble() / count
+            val normalizedMean = ((mean - 16.0) / 219.0).coerceIn(0.0, 1.0)
+
+            if (smoothedLuma < 0.0) smoothedLuma = normalizedMean
             val previous = smoothedLuma
-            smoothedLuma = previous * 0.84 + luma * 0.16
+            smoothedLuma = previous * 0.84 + normalizedMean * 0.16
             if (baselineLuma < 0.0) baselineLuma = smoothedLuma
 
-            // Bias AE down when a meaningful portion of the frame is clipping.
-            // Lift exposure only in genuinely dark scenes with almost no highlights.
+            // Highlight percentiles take priority over the whole-frame average.
             val desiredCompensation = when {
-                clippedFraction >= 0.14 || mean >= 178.0 -> -2
-                clippedFraction >= 0.055 || mean >= 155.0 -> -1
-                mean <= 58.0 && clippedFraction < 0.01 -> 1
+                p99 >= 232 || nearClipFraction >= 0.025 -> -2
+                p95 >= 220 || nearClipFraction >= 0.008 -> -1
+                mean <= 78.0 && p95 < 175 -> 1
                 else -> 0
             }.coerceIn(compensationRange.lower, compensationRange.upper)
 
@@ -140,7 +141,7 @@ internal class ExposureStabilityController(
                     candidateCompensation = desiredCompensation
                     candidateFrames = 1
                 }
-                if (candidateFrames >= 10) {
+                if (candidateFrames >= 8) {
                     candidateFrames = 0
                     applyExposureCompensation(desiredCompensation)
                 }
@@ -151,7 +152,7 @@ internal class ExposureStabilityController(
             if (aeLocked) {
                 val relativeChange = abs(smoothedLuma - baselineLuma) /
                     baselineLuma.coerceAtLeast(0.08)
-                if (relativeChange > 0.22) changedLumaFrames++ else changedLumaFrames = 0
+                if (relativeChange > 0.18) changedLumaFrames++ else changedLumaFrames = 0
                 if (changedLumaFrames >= 4) {
                     changedLumaFrames = 0
                     stableLumaFrames = 0
@@ -160,8 +161,8 @@ internal class ExposureStabilityController(
                     setAeLock(false)
                 }
             } else if (metadataSettled && desiredCompensation == currentCompensation) {
-                val frameDelta = abs(smoothedLuma - previous)
-                if (frameDelta < 0.012) stableLumaFrames++ else stableLumaFrames = 0
+                if (abs(smoothedLuma - previous) < 0.012) stableLumaFrames++
+                else stableLumaFrames = 0
                 if (stableLumaFrames >= 18) {
                     stableLumaFrames = 0
                     baselineLuma = smoothedLuma
@@ -173,6 +174,16 @@ internal class ExposureStabilityController(
         } finally {
             image.close()
         }
+    }
+
+    private fun percentile(histogram: IntArray, count: Int, fraction: Double): Int {
+        val target = (count * fraction).toInt().coerceAtLeast(1)
+        var cumulative = 0
+        for (value in histogram.indices) {
+            cumulative += histogram[value]
+            if (cumulative >= target) return value
+        }
+        return 255
     }
 
     private fun applyExposureCompensation(index: Int) {
