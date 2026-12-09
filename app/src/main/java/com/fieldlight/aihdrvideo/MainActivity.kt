@@ -17,7 +17,6 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.camera.camera2.interop.Camera2Interop
 import androidx.camera.camera2.interop.Camera2CameraInfo
 import androidx.camera.camera2.interop.ExperimentalCamera2Interop
-import androidx.camera.core.CameraEffect
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.UseCaseGroup
 import androidx.camera.core.ImageAnalysis
@@ -33,9 +32,6 @@ import androidx.camera.video.VideoCapture
 import androidx.camera.video.VideoRecordEvent
 import androidx.camera.view.PreviewView
 import androidx.camera.core.Camera
-import androidx.camera.media3.effect.Media3Effect
-import androidx.media3.common.util.UnstableApi
-import androidx.media3.effect.SingleColorLut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -75,7 +71,7 @@ import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicReference
 
-@OptIn(ExperimentalCamera2Interop::class, UnstableApi::class)
+@OptIn(ExperimentalCamera2Interop::class)
 class MainActivity : ComponentActivity() {
     private var videoCapture: VideoCapture<Recorder>? = null
     private var activeRecording: Recording? = null
@@ -84,8 +80,6 @@ class MainActivity : ComponentActivity() {
     private var previewView: PreviewView? = null
     private var previewUseCase: Preview? = null
     private var exposureAnalysis: ImageAnalysis? = null
-    private var media3Effect: Media3Effect? = null
-    private var toneCurveLut: SingleColorLut? = null
     private val exposureControllerRef = AtomicReference<ExposureStabilityController?>(null)
 
     private var recordingState by mutableStateOf(false)
@@ -134,13 +128,6 @@ class MainActivity : ComponentActivity() {
             missing += Manifest.permission.RECORD_AUDIO
         }
         if (missing.isEmpty()) startCamera() else permissionLauncher.launch(missing.toTypedArray())
-    }
-
-    private fun releaseVideoEffect() {
-        try { media3Effect?.close() } catch (_: Exception) {}
-        media3Effect = null
-        try { toneCurveLut?.release() } catch (_: Exception) {}
-        toneCurveLut = null
     }
 
     private fun startCamera() {
@@ -199,56 +186,18 @@ class MainActivity : ComponentActivity() {
                     .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
                     .build()
                 provider.unbindAll()
-                releaseVideoEffect()
-                var candidateLut: SingleColorLut? = null
-                var candidateEffect: Media3Effect? = null
-                var enhancementEnabled = false
-                val boundCamera = try {
-                    val lut = BalancedToneCurve.create()
-                    candidateLut = lut
-                    val effect = Media3Effect(
-                        this,
-                        CameraEffect.PREVIEW or CameraEffect.VIDEO_CAPTURE,
-                        ContextCompat.getMainExecutor(this)
-                    ) { error ->
-                        runOnUiThread {
-                            statusText = "Video enhancement unavailable · ${error.localizedMessage ?: "camera fallback"}"
-                        }
-                    }
-                    candidateEffect = effect
-                    effect.setEffects(listOf(lut))
-                    val group = UseCaseGroup.Builder()
-                        .addUseCase(preview)
-                        .addUseCase(capture)
-                        .addUseCase(analysis)
-                        .addEffect(candidateEffect)
-                        .build()
-                    val result = provider.bindToLifecycle(this, CameraSelector.DEFAULT_BACK_CAMERA, group)
-                    toneCurveLut = lut
-                    media3Effect = effect
-                    enhancementEnabled = true
-                    result
-                } catch (_: Exception) {
-                    try { candidateEffect?.close() } catch (_: Exception) {}
-                    try { candidateLut?.release() } catch (_: Exception) {}
-                    media3Effect = null
-                    toneCurveLut = null
-                    provider.unbindAll()
-                    provider.bindToLifecycle(
-                        this,
-                        CameraSelector.DEFAULT_BACK_CAMERA,
-                        preview,
-                        capture,
-                        analysis
-                    )
-                }
+                // Preserve native camera colour while computational metering
+                // stabilizes exposure and white balance.
+                val boundCamera = provider.bindToLifecycle(
+                    this, CameraSelector.DEFAULT_BACK_CAMERA, preview, capture, analysis
+                )
                 camera = boundCamera
                 videoCapture = capture
                 exposureAnalysis = analysis
 
                 val aeLockAvailable = Camera2CameraInfo.from(boundCamera.cameraInfo)
                     .getCameraCharacteristic(CameraCharacteristics.CONTROL_AE_LOCK_AVAILABLE) == true
-                val enhancementLabel = if (enhancementEnabled) "Enhanced SDR" else "Standard SDR"
+                val enhancementLabel = "Computational metering"
                 if (aeLockAvailable) {
                     val controller = ExposureStabilityController(
                         boundCamera,
@@ -299,7 +248,7 @@ class MainActivity : ComponentActivity() {
                 when (event) {
                     is VideoRecordEvent.Start -> {
                         recordingState = true
-                        statusText = "Recording · Full HD target · Enhanced SDR"
+                        statusText = "Recording · Full HD target · Computational metering"
                     }
                     is VideoRecordEvent.Finalize -> {
                         recordingState = false
@@ -308,7 +257,7 @@ class MainActivity : ComponentActivity() {
                             statusText = "Recording failed: ${event.error}"
                             lastSavedText = "The video may not have been saved."
                         } else {
-                            statusText = "Ready · Enhanced SDR · Exposure stability · 50 Hz"
+                            statusText = "Ready · Computational metering · Exposure stability · 50 Hz"
                             lastSavedText = "Last video saved to Movies / AIHDRVideo"
                         }
                     }
@@ -330,7 +279,6 @@ class MainActivity : ComponentActivity() {
         activeRecording?.stop()
         exposureAnalysis?.clearAnalyzer()
         exposureControllerRef.set(null)
-        releaseVideoEffect()
         cameraExecutor.shutdown()
         super.onDestroy()
     }
