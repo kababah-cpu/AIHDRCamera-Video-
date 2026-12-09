@@ -353,63 +353,153 @@ private fun VideoCameraScreen(
                     PreviewView(ctx).also {
                         it.scaleType = PreviewView.ScaleType.FIT_CENTER
                         it.implementationMode = PreviewView.ImplementationMode.COMPATIBLE
-                        (context as? MainActivity)?.let { activity ->
-                            // The activity connects the CameraX surface provider after the view is created.
-                        }
                     }
                 },
                 update = { view ->
-                    (context as? MainActivity)?.let { activity ->
-                        activity.setPreviewView(view)
-                    }
+                    (context as? MainActivity)?.setPreviewView(view)
                 },
                 modifier = Modifier.fillMaxSize()
             )
+
+            // Restrained top scrim keeps controls legible without covering the scene.
             Box(
-                Modifier.fillMaxWidth().height(210.dp).align(Alignment.TopCenter)
-                    .background(Brush.verticalGradient(listOf(Color(0xCC050607), Color.Transparent)))
+                Modifier.fillMaxWidth().height(150.dp).align(Alignment.TopCenter)
+                    .background(Brush.verticalGradient(listOf(Color(0xB8000000), Color.Transparent)))
             )
-            Column(
-                Modifier.align(Alignment.TopStart).fillMaxWidth().padding(horizontal = 22.dp, vertical = 26.dp),
-                verticalArrangement = Arrangement.spacedBy(5.dp)
+            Row(
+                Modifier.align(Alignment.TopCenter).fillMaxWidth()
+                    .padding(start = 20.dp, end = 20.dp, top = 24.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Text("AIHDR VIDEO", color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.Bold, letterSpacing = 2.sp)
-                Text("1080p  ·  30 FPS TARGET  ·  ENHANCED SDR", color = Color(0xFFE6E6E6), fontSize = 10.sp, letterSpacing = 1.1.sp)
+                Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    Text(
+                        "FIELDLIGHT",
+                        color = Color.White,
+                        fontSize = 17.sp,
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = 2.4.sp
+                    )
+                    Text(
+                        "VIDEO CAMERA",
+                        color = Color(0xFFD0D0D0),
+                        fontSize = 9.sp,
+                        letterSpacing = 2.sp
+                    )
+                }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(7.dp),
+                    modifier = Modifier
+                        .background(Color(0x66000000), RoundedCornerShape(22.dp))
+                        .padding(horizontal = 12.dp, vertical = 8.dp)
+                ) {
+                    Box(
+                        Modifier.size(7.dp).background(
+                            if (isRecording) Color(0xFFFF5148) else Color(0xFF76D7A0),
+                            CircleShape
+                        )
+                    )
+                    Text(
+                        if (isRecording) "RECORDING" else "READY",
+                        color = Color.White,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        letterSpacing = 1.sp
+                    )
+                }
             }
+
+            // Compact capture information, not fake controls.
+            Row(
+                Modifier.align(Alignment.TopCenter).padding(top = 91.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                listOf("FHD", "30 FPS", "50 Hz").forEach { label ->
+                    Text(
+                        label,
+                        color = Color.White,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Medium,
+                        letterSpacing = 0.7.sp,
+                        modifier = Modifier
+                            .background(Color(0x66000000), RoundedCornerShape(8.dp))
+                            .padding(horizontal = 10.dp, vertical = 6.dp)
+                    )
+                }
+            }
+
             Column(
                 Modifier.align(Alignment.BottomCenter).fillMaxWidth()
-                    .background(Brush.verticalGradient(listOf(Color.Transparent, Color(0xEE050607), Color(0xFF050607))))
-                    .padding(horizontal = 22.dp, vertical = 28.dp),
+                    .background(
+                        Brush.verticalGradient(
+                            listOf(Color.Transparent, Color(0xD9000000), Color(0xF2050607))
+                        )
+                    )
+                    .padding(start = 22.dp, end = 22.dp, top = 54.dp, bottom = 28.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(14.dp)
+                verticalArrangement = Arrangement.spacedBy(13.dp)
             ) {
-                Text(status, color = if (isRecording) Color(0xFFFF6B62) else Color.White, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                Text(
+                    if (isRecording) status else "NATURAL VIDEO  ·  AUTO EXPOSURE",
+                    color = if (isRecording) Color(0xFFFF8A80) else Color(0xFFE2E2E2),
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Medium,
+                    letterSpacing = 1.1.sp
+                )
                 Button(
                     onClick = onRecordClick,
-                    enabled = permissionMessage == null && (status.startsWith("Ready") || status.startsWith("Recording") || status.startsWith("Finishing")),
+                    enabled = permissionMessage == null &&
+                        (status.startsWith("Ready") || status.startsWith("Recording") || status.startsWith("Finishing")),
                     shape = CircleShape,
                     colors = ButtonDefaults.buttonColors(
-                        containerColor = if (isRecording) Color(0xFFB8322A) else Color(0xFFE94B42),
-                        disabledContainerColor = Color(0xFF555555)
+                        containerColor = Color(0xFFF4F4F4),
+                        contentColor = Color.Black,
+                        disabledContainerColor = Color(0xFF666666)
                     ),
-                    modifier = Modifier.size(76.dp)
+                    modifier = Modifier.size(78.dp)
                 ) {
-                    Box(Modifier.size(if (isRecording) 25.dp else 30.dp).background(Color.White, if (isRecording) RoundedCornerShape(6.dp) else CircleShape))
+                    Box(
+                        Modifier.size(if (isRecording) 27.dp else 58.dp)
+                            .background(
+                                if (isRecording) Color(0xFFE84B43) else Color(0xFFF4F4F4),
+                                if (isRecording) RoundedCornerShape(7.dp) else CircleShape
+                            )
+                    )
                 }
-                Text(if (isRecording) "STOP RECORDING" else "TAP TO RECORD", color = Color.White, fontSize = 11.sp, letterSpacing = 1.4.sp, fontWeight = FontWeight.SemiBold)
-                Text(savedInfo, color = Color(0xFFB9B9B9), fontSize = 11.sp)
+                Text(
+                    if (isRecording) "STOP" else "TAP TO RECORD",
+                    color = Color.White,
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    letterSpacing = 1.8.sp
+                )
+                Text(
+                    savedInfo,
+                    color = Color(0xFFBDBDBD),
+                    fontSize = 10.sp
+                )
                 if (permissionMessage != null) {
+                    Text(
+                        permissionMessage,
+                        color = Color.White,
+                        fontSize = 12.sp
+                    )
                     Button(onClick = onPermissionClick) { Text("Grant camera permission") }
                 }
             }
+
             if (isRecording) {
                 Row(
-                    Modifier.align(Alignment.TopEnd).padding(24.dp).background(Color(0x99000000), RoundedCornerShape(20.dp)).padding(horizontal = 12.dp, vertical = 7.dp),
+                    Modifier.align(Alignment.TopEnd).padding(top = 145.dp, end = 20.dp)
+                        .background(Color(0xAA000000), RoundedCornerShape(18.dp))
+                        .padding(horizontal = 11.dp, vertical = 7.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(7.dp)
                 ) {
-                    Box(Modifier.size(8.dp).background(Color(0xFFFF554B), CircleShape))
-                    Text("REC", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    Box(Modifier.size(7.dp).background(Color(0xFFFF5148), CircleShape))
+                    Text("REC", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                 }
             }
         }
