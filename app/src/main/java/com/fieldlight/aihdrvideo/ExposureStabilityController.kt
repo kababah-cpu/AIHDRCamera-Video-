@@ -152,15 +152,13 @@ internal class ExposureStabilityController(
             smoothedLuma = previous * 0.84 + normalizedMean * 0.16
             if (baselineLuma < 0.0) baselineLuma = smoothedLuma
 
-            // Highlight percentiles take priority over the whole-frame average.
-            // Protect highlights only. Never add positive exposure compensation
-            // to lift dark scenes: that amplifies chroma noise and creates blue/purple
-            // shadow patches on this sensor. Let genuinely dark shadows stay dark.
-            val desiredCompensation = when {
-                p99 >= 232 || nearClipFraction >= 0.025 -> -2
-                p95 >= 220 || nearClipFraction >= 0.008 -> -1
-                else -> 0
-            }.coerceIn(compensationRange.lower, compensationRange.upper)
+            // Do not bias the entire frame darker just because a bright sky is present.
+            // The camera ISP now handles highlight roll-off; global negative EV was
+            // crushing the foreground shadows in backlit scenes.
+            val desiredCompensation = 0.coerceIn(
+                compensationRange.lower,
+                compensationRange.upper
+            )
 
             if (!aeLocked && desiredCompensation != currentCompensation) {
                 if (desiredCompensation == candidateCompensation) candidateFrames++
