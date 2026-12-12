@@ -147,7 +147,29 @@ class MainActivity : ComponentActivity() {
                 // halos along rooflines, tree branches and other high-contrast edges.
                 previewExtender.setCaptureRequestOption(
                     CaptureRequest.EDGE_MODE,
-                    CaptureRequest.EDGE_MODE_OFF
+                    CaptureRequest.EDGE_MODE_FAST
+                )
+                // Ask the device ISP for its higher-quality per-frame processing.
+                // Unsupported modes are ignored by camera implementations.
+                previewExtender.setCaptureRequestOption(
+                    CaptureRequest.NOISE_REDUCTION_MODE,
+                    CaptureRequest.NOISE_REDUCTION_MODE_HIGH_QUALITY
+                )
+                previewExtender.setCaptureRequestOption(
+                    CaptureRequest.HOT_PIXEL_MODE,
+                    CaptureRequest.HOT_PIXEL_MODE_HIGH_QUALITY
+                )
+                previewExtender.setCaptureRequestOption(
+                    CaptureRequest.SHADING_MODE,
+                    CaptureRequest.SHADING_MODE_HIGH_QUALITY
+                )
+                previewExtender.setCaptureRequestOption(
+                    CaptureRequest.COLOR_CORRECTION_ABERRATION_MODE,
+                    CaptureRequest.COLOR_CORRECTION_ABERRATION_MODE_HIGH_QUALITY
+                )
+                previewExtender.setCaptureRequestOption(
+                    CaptureRequest.TONEMAP_MODE,
+                    CaptureRequest.TONEMAP_MODE_HIGH_QUALITY
                 )
                 previewExtender.setSessionCaptureCallback(object : CameraCaptureSession.CaptureCallback() {
                     override fun onCaptureCompleted(
@@ -178,7 +200,27 @@ class MainActivity : ComponentActivity() {
                 )
                 Camera2Interop.Extender(videoBuilder).setCaptureRequestOption(
                     CaptureRequest.EDGE_MODE,
-                    CaptureRequest.EDGE_MODE_OFF
+                    CaptureRequest.EDGE_MODE_FAST
+                )
+                Camera2Interop.Extender(videoBuilder).setCaptureRequestOption(
+                    CaptureRequest.NOISE_REDUCTION_MODE,
+                    CaptureRequest.NOISE_REDUCTION_MODE_HIGH_QUALITY
+                )
+                Camera2Interop.Extender(videoBuilder).setCaptureRequestOption(
+                    CaptureRequest.HOT_PIXEL_MODE,
+                    CaptureRequest.HOT_PIXEL_MODE_HIGH_QUALITY
+                )
+                Camera2Interop.Extender(videoBuilder).setCaptureRequestOption(
+                    CaptureRequest.SHADING_MODE,
+                    CaptureRequest.SHADING_MODE_HIGH_QUALITY
+                )
+                Camera2Interop.Extender(videoBuilder).setCaptureRequestOption(
+                    CaptureRequest.COLOR_CORRECTION_ABERRATION_MODE,
+                    CaptureRequest.COLOR_CORRECTION_ABERRATION_MODE_HIGH_QUALITY
+                )
+                Camera2Interop.Extender(videoBuilder).setCaptureRequestOption(
+                    CaptureRequest.TONEMAP_MODE,
+                    CaptureRequest.TONEMAP_MODE_HIGH_QUALITY
                 )
                 val capture = videoBuilder.build()
                 val analysis = ImageAnalysis.Builder()
