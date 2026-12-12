@@ -2,6 +2,7 @@ package com.fieldlight.aihdrvideo
 
 import android.hardware.camera2.CaptureResult
 import android.hardware.camera2.CaptureRequest
+import android.hardware.camera2.params.RggbChannelVector
 import android.hardware.camera2.TotalCaptureResult
 import androidx.camera.camera2.interop.Camera2CameraControl
 import androidx.camera.camera2.interop.CaptureRequestOptions
@@ -33,6 +34,9 @@ internal class ExposureStabilityController(
 
     @Volatile private var aeLocked = false
     @Volatile private var metadataSettled = false
+    @Volatile private var awbLocked = false
+    private var previousAwbGains: RggbChannelVector? = null
+    private var stableAwbFrames = 0
 
     private var previousExposureNs: Long? = null
     private var previousIso: Int? = null
@@ -47,6 +51,14 @@ internal class ExposureStabilityController(
 
     fun onCaptureResult(result: TotalCaptureResult) {
         val aeState = result.get(CaptureResult.CONTROL_AE_STATE)
+        val awbState = result.get(CaptureResult.CONTROL_AWB_STATE)
+        val awbGains = result.get(CaptureResult.COLOR_CORRECTION_GAINS)
+        if (awbState == CaptureResult.CONTROL_AWB_STATE_CONVERGED || awbState == CaptureResult.CONTROL_AWB_STATE_LOCKED) {
+            val oldGains = previousAwbGains
+            if (oldGains != null && awbGains != null && gainsStable(oldGains, awbGains)) stableAwbFrames++ else stableAwbFrames = 0
+            previousAwbGains = awbGains
+            if (!awbLocked && stableAwbFrames >= 20) setAwbLock(true)
+        } else { stableAwbFrames = 0; previousAwbGains = null }
         val exposureNs = result.get(CaptureResult.SENSOR_EXPOSURE_TIME)
         val iso = result.get(CaptureResult.SENSOR_SENSITIVITY)
         if (aeState != CaptureResult.CONTROL_AE_STATE_CONVERGED &&
@@ -72,6 +84,19 @@ internal class ExposureStabilityController(
         previousExposureNs = exposureNs
         previousIso = iso
         metadataSettled = stableMetadataFrames >= 12
+    }
+
+    private fun gainsStable(a: RggbChannelVector, b: RggbChannelVector): Boolean {
+        fun close(x: Float, y: Float): Boolean = abs(x - y) / max(abs(x), abs(y)).coerceAtLeast(0.01f) < 0.025f
+        return close(a.red, b.red) && close(a.greenEven, b.greenEven) && close(a.greenOdd, b.greenOdd) && close(a.blue, b.blue)
+    }
+
+    private fun setAwbLock(locked: Boolean) {
+        if (awbLocked == locked || !requestInFlight.compareAndSet(false, true)) return
+        val options = CaptureRequestOptions.Builder().setCaptureRequestOption(CaptureRequest.CONTROL_AWB_LOCK, locked).build()
+        try {
+            control.addCaptureRequestOptions(options).addListener({ awbLocked = locked; requestInFlight.set(false) }, mainExecutor)
+        } catch (_: Exception) { requestInFlight.set(false) }
     }
 
     private fun resetMetadataStability() {
@@ -161,6 +186,7 @@ internal class ExposureStabilityController(
                     baselineLuma = smoothedLuma
                     resetMetadataStability()
                     setAeLock(false)
+                    setAwbLock(false)
                 }
             } else if (metadataSettled && desiredCompensation == currentCompensation) {
                 if (abs(smoothedLuma - previous) < 0.012) stableLumaFrames++
