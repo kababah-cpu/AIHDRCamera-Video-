@@ -4,8 +4,6 @@ import android.Manifest
 import android.content.ContentValues
 import android.content.pm.PackageManager
 import android.hardware.camera2.CaptureRequest
-import android.hardware.camera2.CameraCaptureSession
-import android.hardware.camera2.TotalCaptureResult
 import android.hardware.camera2.CameraCharacteristics
 import android.util.Size
 import android.net.Uri
@@ -171,15 +169,6 @@ class MainActivity : ComponentActivity() {
                     CaptureRequest.TONEMAP_MODE,
                     CaptureRequest.TONEMAP_MODE_HIGH_QUALITY
                 )
-                previewExtender.setSessionCaptureCallback(object : CameraCaptureSession.CaptureCallback() {
-                    override fun onCaptureCompleted(
-                        session: CameraCaptureSession,
-                        request: CaptureRequest,
-                        result: TotalCaptureResult
-                    ) {
-                        exposureControllerRef.get()?.onCaptureResult(result)
-                    }
-                })
                 val preview = previewBuilder.build()
                 previewUseCase = preview
                 val view = previewView
