@@ -1,9 +1,6 @@
 package com.fieldlight.aihdrvideo
 
-import android.hardware.camera2.CaptureResult
 import android.hardware.camera2.CaptureRequest
-import android.hardware.camera2.params.RggbChannelVector
-import android.hardware.camera2.TotalCaptureResult
 import androidx.camera.camera2.interop.Camera2CameraControl
 import androidx.camera.camera2.interop.CaptureRequestOptions
 import androidx.camera.camera2.interop.ExperimentalCamera2Interop
@@ -32,15 +29,6 @@ internal class ExposureStabilityController(
     private val compensationInFlight = AtomicBoolean(false)
     private val compensationRange = camera.cameraInfo.exposureState.exposureCompensationRange
 
-    @Volatile private var aeLocked = false
-    @Volatile private var metadataSettled = false
-    @Volatile private var awbLocked = false
-    private var previousAwbGains: RggbChannelVector? = null
-    private var stableAwbFrames = 0
-
-    private var previousExposureNs: Long? = null
-    private var previousIso: Int? = null
-    private var stableMetadataFrames = 0
     private var smoothedLuma = -1.0
     private var baselineLuma = -1.0
     private var stableLumaFrames = 0
@@ -48,63 +36,6 @@ internal class ExposureStabilityController(
     private var candidateCompensation = 0
     private var candidateFrames = 0
     @Volatile private var currentCompensation = 0
-
-    fun onCaptureResult(result: TotalCaptureResult) {
-        val aeState = result.get(CaptureResult.CONTROL_AE_STATE)
-        val awbState = result.get(CaptureResult.CONTROL_AWB_STATE)
-        val awbGains = result.get(CaptureResult.COLOR_CORRECTION_GAINS)
-        if (awbState == CaptureResult.CONTROL_AWB_STATE_CONVERGED || awbState == CaptureResult.CONTROL_AWB_STATE_LOCKED) {
-            val oldGains = previousAwbGains
-            if (oldGains != null && awbGains != null && gainsStable(oldGains, awbGains)) stableAwbFrames++ else stableAwbFrames = 0
-            previousAwbGains = awbGains
-            if (!awbLocked && stableAwbFrames >= 20) setAwbLock(true)
-        } else { stableAwbFrames = 0; previousAwbGains = null }
-        val exposureNs = result.get(CaptureResult.SENSOR_EXPOSURE_TIME)
-        val iso = result.get(CaptureResult.SENSOR_SENSITIVITY)
-        if (aeState != CaptureResult.CONTROL_AE_STATE_CONVERGED &&
-            aeState != CaptureResult.CONTROL_AE_STATE_LOCKED
-        ) {
-            resetMetadataStability()
-            return
-        }
-        if (exposureNs == null || iso == null || exposureNs <= 0L || iso <= 0) {
-            resetMetadataStability()
-            return
-        }
-
-        val oldExposure = previousExposureNs
-        val oldIso = previousIso
-        val exposureStable = oldExposure != null &&
-            abs(exposureNs.toDouble() - oldExposure.toDouble()) /
-                max(exposureNs.toDouble(), oldExposure.toDouble()) < 0.04
-        val isoStable = oldIso != null &&
-            abs(iso.toDouble() - oldIso.toDouble()) /
-                max(iso.toDouble(), oldIso.toDouble()) < 0.04
-        if (exposureStable && isoStable) stableMetadataFrames++ else stableMetadataFrames = 0
-        previousExposureNs = exposureNs
-        previousIso = iso
-        metadataSettled = stableMetadataFrames >= 12
-    }
-
-    private fun gainsStable(a: RggbChannelVector, b: RggbChannelVector): Boolean {
-        fun close(x: Float, y: Float): Boolean = abs(x - y) / max(abs(x), abs(y)).coerceAtLeast(0.01f) < 0.025f
-        return close(a.red, b.red) && close(a.greenEven, b.greenEven) && close(a.greenOdd, b.greenOdd) && close(a.blue, b.blue)
-    }
-
-    private fun setAwbLock(locked: Boolean) {
-        if (awbLocked == locked || !requestInFlight.compareAndSet(false, true)) return
-        val options = CaptureRequestOptions.Builder().setCaptureRequestOption(CaptureRequest.CONTROL_AWB_LOCK, locked).build()
-        try {
-            control.addCaptureRequestOptions(options).addListener({ awbLocked = locked; requestInFlight.set(false) }, mainExecutor)
-        } catch (_: Exception) { requestInFlight.set(false) }
-    }
-
-    private fun resetMetadataStability() {
-        stableMetadataFrames = 0
-        previousExposureNs = null
-        previousIso = null
-        metadataSettled = false
-    }
 
     override fun analyze(image: ImageProxy) {
         try {
@@ -115,7 +46,8 @@ internal class ExposureStabilityController(
             val rowStride = plane.rowStride
             val pixelStride = plane.pixelStride
             val histogram = IntArray(256)
-            var sum = 0L
+            var centerSum = 0L
+            var centerCount = 0
             var count = 0
 
             // Sample almost the full image, including sky and shaded foreground.
@@ -123,6 +55,10 @@ internal class ExposureStabilityController(
             val right = image.width * 31 / 32
             val top = image.height / 32
             val bottom = image.height * 31 / 32
+            val centerLeft = image.width * 30 / 100
+            val centerRight = image.width * 70 / 100
+            val centerTop = image.height * 20 / 100
+            val centerBottom = image.height * 80 / 100
             var y = top
             while (y < bottom) {
                 var x = left
@@ -131,8 +67,11 @@ internal class ExposureStabilityController(
                     if (index >= base && index < bytes.limit()) {
                         val value = (bytes.get(index).toInt() and 0xFF).coerceIn(0, 255)
                         histogram[value]++
-                        sum += value
                         count++
+                        if (x in centerLeft until centerRight && y in centerTop until centerBottom) {
+                            centerSum += value
+                            centerCount++
+                        }
                     }
                     x += 8
                 }
@@ -140,27 +79,19 @@ internal class ExposureStabilityController(
             }
             if (count == 0) return
 
-            val mean = sum.toDouble() / count
-            val p95 = percentile(histogram, count, 0.95)
-            val p99 = percentile(histogram, count, 0.99)
+            val centerMean = if (centerCount > 0) centerSum.toDouble() / centerCount else 110.0
             // Video-range YUV commonly tops out near 235, not 255.
             val nearClipFraction = histogram.slice(230..255).sum().toDouble() / count
-            val normalizedMean = ((mean - 16.0) / 219.0).coerceIn(0.0, 1.0)
+            // Meter the central subject region separately from the bright background.
+            // A modest +1/3 EV lift can help a backlit face without lifting every shadow.
+            // Cancel that lift when the sky/highlights are already near clipping.
+            val desiredCompensation = when {
+                nearClipFraction > 0.10 -> -1
+                centerMean < 100.0 && nearClipFraction < 0.06 -> 1
+                else -> 0
+            }.coerceIn(compensationRange.lower, compensationRange.upper)
 
-            if (smoothedLuma < 0.0) smoothedLuma = normalizedMean
-            val previous = smoothedLuma
-            smoothedLuma = previous * 0.84 + normalizedMean * 0.16
-            if (baselineLuma < 0.0) baselineLuma = smoothedLuma
-
-            // Do not bias the entire frame darker just because a bright sky is present.
-            // The camera ISP now handles highlight roll-off; global negative EV was
-            // crushing the foreground shadows in backlit scenes.
-            val desiredCompensation = 0.coerceIn(
-                compensationRange.lower,
-                compensationRange.upper
-            )
-
-            if (!aeLocked && desiredCompensation != currentCompensation) {
+            if (desiredCompensation != currentCompensation) {
                 if (desiredCompensation == candidateCompensation) candidateFrames++
                 else {
                     candidateCompensation = desiredCompensation
@@ -174,29 +105,6 @@ internal class ExposureStabilityController(
                 candidateFrames = 0
             }
 
-            if (aeLocked) {
-                val relativeChange = abs(smoothedLuma - baselineLuma) /
-                    baselineLuma.coerceAtLeast(0.08)
-                if (relativeChange > 0.18) changedLumaFrames++ else changedLumaFrames = 0
-                if (changedLumaFrames >= 4) {
-                    changedLumaFrames = 0
-                    stableLumaFrames = 0
-                    baselineLuma = smoothedLuma
-                    resetMetadataStability()
-                    setAeLock(false)
-                    setAwbLock(false)
-                }
-            } else if (metadataSettled && desiredCompensation == currentCompensation) {
-                if (abs(smoothedLuma - previous) < 0.012) stableLumaFrames++
-                else stableLumaFrames = 0
-                if (stableLumaFrames >= 18) {
-                    stableLumaFrames = 0
-                    baselineLuma = smoothedLuma
-                    setAeLock(true)
-                }
-            } else {
-                stableLumaFrames = 0
-            }
         } finally {
             image.close()
         }
@@ -217,7 +125,6 @@ internal class ExposureStabilityController(
         try {
             camera.cameraControl.setExposureCompensationIndex(index).addListener({
                 currentCompensation = index
-                resetMetadataStability()
                 stableLumaFrames = 0
                 compensationInFlight.set(false)
             }, mainExecutor)
@@ -226,18 +133,4 @@ internal class ExposureStabilityController(
         }
     }
 
-    private fun setAeLock(locked: Boolean) {
-        if (aeLocked == locked || !requestInFlight.compareAndSet(false, true)) return
-        val options = CaptureRequestOptions.Builder()
-            .setCaptureRequestOption(CaptureRequest.CONTROL_AE_LOCK, locked)
-            .build()
-        try {
-            control.addCaptureRequestOptions(options).addListener({
-                aeLocked = locked
-                requestInFlight.set(false)
-            }, mainExecutor)
-        } catch (_: Exception) {
-            requestInFlight.set(false)
-        }
-    }
 }
