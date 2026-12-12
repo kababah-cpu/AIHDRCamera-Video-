@@ -1,9 +1,5 @@
 package com.fieldlight.aihdrvideo
 
-import android.hardware.camera2.CaptureRequest
-import androidx.camera.camera2.interop.Camera2CameraControl
-import androidx.camera.camera2.interop.CaptureRequestOptions
-import androidx.camera.camera2.interop.ExperimentalCamera2Interop
 import androidx.camera.core.Camera
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageProxy
@@ -15,24 +11,17 @@ import kotlin.math.max
 /**
  * Exposure controller for 8-bit YUV preview frames. Android YUV luma is normally
  * video-range (16..235), so highlight detection is performed in that range.
- * Uses frame percentiles so a large bright sky/window is not hidden by dark
- * foreground pixels in the overall average.
+ * Separately meters the central subject area and global highlight clipping.
  */
-@OptIn(ExperimentalCamera2Interop::class)
 internal class ExposureStabilityController(
     private val camera: Camera,
     private val mainExecutor: Executor
 ) : ImageAnalysis.Analyzer {
 
-    private val control = Camera2CameraControl.from(camera.cameraControl)
     private val requestInFlight = AtomicBoolean(false)
     private val compensationInFlight = AtomicBoolean(false)
     private val compensationRange = camera.cameraInfo.exposureState.exposureCompensationRange
 
-    private var smoothedLuma = -1.0
-    private var baselineLuma = -1.0
-    private var stableLumaFrames = 0
-    private var changedLumaFrames = 0
     private var candidateCompensation = 0
     private var candidateFrames = 0
     @Volatile private var currentCompensation = 0
@@ -83,7 +72,7 @@ internal class ExposureStabilityController(
             // Video-range YUV commonly tops out near 235, not 255.
             val nearClipFraction = histogram.slice(230..255).sum().toDouble() / count
             // Meter the central subject region separately from the bright background.
-            // A modest +1/3 EV lift can help a backlit face without lifting every shadow.
+            // A modest +1/3 EV lift can help a backlit central subject without lifting every shadow.
             // Cancel that lift when the sky/highlights are already near clipping.
             val desiredCompensation = when {
                 nearClipFraction > 0.10 -> -1
@@ -110,22 +99,11 @@ internal class ExposureStabilityController(
         }
     }
 
-    private fun percentile(histogram: IntArray, count: Int, fraction: Double): Int {
-        val target = (count * fraction).toInt().coerceAtLeast(1)
-        var cumulative = 0
-        for (value in histogram.indices) {
-            cumulative += histogram[value]
-            if (cumulative >= target) return value
-        }
-        return 255
-    }
-
     private fun applyExposureCompensation(index: Int) {
         if (!compensationInFlight.compareAndSet(false, true)) return
         try {
             camera.cameraControl.setExposureCompensationIndex(index).addListener({
                 currentCompensation = index
-                stableLumaFrames = 0
                 compensationInFlight.set(false)
             }, mainExecutor)
         } catch (_: Exception) {
