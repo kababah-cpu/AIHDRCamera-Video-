@@ -1,9 +1,11 @@
 name: Android CI
-# Build validation for exposure-aware release 0.5.0
 on:
   push:
-    branches: [ main ]
+    branches: [ main, adaptive-scene-tone-1.6.0 ]
   workflow_dispatch:
+
+permissions:
+  contents: write
 
 jobs:
   build:
@@ -20,9 +22,21 @@ jobs:
         uses: gradle/actions/setup-gradle@v4
       - name: Build debug APK
         run: gradle assembleDebug
-      - name: Upload APK
+      - name: Name APK
+        run: cp app/build/outputs/apk/debug/app-debug.apk AIHDRVideo-latest.apk
+      - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
           name: AIHDRVideo-Debug-APK
-          path: app/build/outputs/apk/debug/app-debug.apk
+          path: AIHDRVideo-latest.apk
           retention-days: 14
+      - name: Publish downloadable APK release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release delete latest-apk --cleanup-tag --yes || true
+          gh release create latest-apk AIHDRVideo-latest.apk \
+            --target "${{ github.sha }}" \
+            --prerelease \
+            --title "Latest APK (${GITHUB_REF_NAME})" \
+            --notes "Debug build from ${GITHUB_REF_NAME} at ${GITHUB_SHA::7}. Enable installs from unknown sources to install."
