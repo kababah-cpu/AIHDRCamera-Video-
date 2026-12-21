@@ -78,7 +78,7 @@ class MainActivity : ComponentActivity() {
     private var previewView: PreviewView? = null
     private var previewUseCase: Preview? = null
     private var exposureAnalysis: ImageAnalysis? = null
-    private val exposureControllerRef = AtomicReference<ExposureStabilityController?>(null)
+    private val exposureControllerRef = AtomicReference<AdaptiveSceneController?>(null)
 
     private var recordingState by mutableStateOf(false)
     private var statusText by mutableStateOf("Starting camera…")
@@ -226,22 +226,14 @@ class MainActivity : ComponentActivity() {
                 videoCapture = capture
                 exposureAnalysis = analysis
 
-                val aeLockAvailable = Camera2CameraInfo.from(boundCamera.cameraInfo)
-                    .getCameraCharacteristic(CameraCharacteristics.CONTROL_AE_LOCK_AVAILABLE) == true
-                val enhancementLabel = "Computational metering"
-                if (aeLockAvailable) {
-                    val controller = ExposureStabilityController(
-                        boundCamera,
-                        ContextCompat.getMainExecutor(this)
-                    )
-                    exposureControllerRef.set(controller)
-                    analysis.setAnalyzer(cameraExecutor, controller)
-                    statusText = "Ready · ${enhancementLabel} · Exposure stability · 50 Hz"
-                } else {
-                    exposureControllerRef.set(null)
-                    analysis.setAnalyzer(cameraExecutor) { image -> image.close() }
-                    statusText = "Ready · ${enhancementLabel} · Auto exposure · 50 Hz"
-                }
+                val controller = AdaptiveSceneController(
+                    boundCamera,
+                    ContextCompat.getMainExecutor(this)
+                )
+                exposureControllerRef.set(controller)
+                analysis.setAnalyzer(cameraExecutor, controller)
+                val toneLabel = if (controller.toneCurveSupported) "Adaptive HDR tone" else "Adaptive exposure"
+                statusText = "Ready · ${toneLabel} · Live scene analysis · 50 Hz"
             } catch (e: Exception) {
                 statusText = "Camera unavailable: ${e.localizedMessage ?: "unknown error"}"
             }
@@ -288,7 +280,7 @@ class MainActivity : ComponentActivity() {
                             statusText = "Recording failed: ${event.error}"
                             lastSavedText = "The video may not have been saved."
                         } else {
-                            statusText = "Ready · Computational metering · Exposure stability · 50 Hz"
+                            statusText = "Ready · Adaptive scene tone · 50 Hz"
                             lastSavedText = "Last video saved to Movies / AIHDRVideo"
                         }
                     }
